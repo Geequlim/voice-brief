@@ -94,6 +94,10 @@ export class VoiceBriefPathService {
 		return this.envPath(env, 'DSH_HOME') || path.join(os.homedir(), '.dsh');
 	}
 
+	resolveAntigravityHome() {
+		return path.join(os.homedir(), '.gemini', 'config');
+	}
+
 	private async createEnvPaths(name: string) {
 		const module = await import('env-paths') as { default: EnvPathsFactory };
 		return module.default(name, { suffix: '' });

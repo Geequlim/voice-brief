@@ -13,7 +13,7 @@ import type { InstallOptions, InstallPlan, InstallTarget, InstallVerboseValue } 
 import type { VoiceBriefInstallModule } from '../index';
 
 const ClaudeVoiceBriefPermission = 'Bash(voice-brief:*)';
-const SharedSkillTargets = ['codex', 'opencode', 'copilot', 'pi', 'kimi-code', 'zcode', 'dsh'] as const;
+const SharedSkillTargets = ['codex', 'opencode', 'copilot', 'pi', 'kimi-code', 'zcode', 'dsh', 'antigravity'] as const;
 
 type SharedSkillTarget = typeof SharedSkillTargets[number];
 
@@ -33,6 +33,7 @@ export class VoiceBriefInstallService {
 		if (target === 'kimi-code') return this.installKimiCode(persona, normalized);
 		if (target === 'zcode') return this.installZcode(persona, normalized);
 		if (target === 'dsh') return this.installDsh(persona, normalized);
+		if (target === 'antigravity') return this.installAntigravity(persona, normalized);
 		throw new Error(`未知安装目标: ${target}`);
 	}
 
@@ -46,11 +47,12 @@ export class VoiceBriefInstallService {
 		if (target === 'kimi-code') return this.uninstallKimiCode(normalized);
 		if (target === 'zcode') return this.uninstallZcode(normalized);
 		if (target === 'dsh') return this.uninstallDsh(normalized);
+		if (target === 'antigravity') return this.uninstallAntigravity(normalized);
 		throw new Error(`未知安装目标: ${target}`);
 	}
 
 	parseInstallTarget(value: string): InstallTarget {
-		if (value === 'codex' || value === 'claude' || value === 'opencode' || value === 'copilot' || value === 'pi' || value === 'kimi-code' || value === 'zcode' || value === 'dsh') return value;
+		if (value === 'codex' || value === 'claude' || value === 'opencode' || value === 'copilot' || value === 'pi' || value === 'kimi-code' || value === 'zcode' || value === 'dsh' || value === 'antigravity') return value;
 		throw new Error(`未知安装目标: ${value}`);
 	}
 
@@ -185,6 +187,11 @@ export class VoiceBriefInstallService {
 		return this.installSharedSkillTarget(persona, 'dsh', targetFile, 'DeepSeek Harness', options);
 	}
 
+	private async installAntigravity(persona: VoicePersona, options: Required<InstallOptions>): Promise<InstallPlan> {
+		const targetFile = this.getAntigravityAgentsFile();
+		return this.installSharedSkillTarget(persona, 'antigravity', targetFile, 'Antigravity', options);
+	}
+
 	private async uninstallPi(options: Required<InstallOptions>): Promise<InstallPlan> {
 		const targetFile = this.getPiAgentsFile();
 		const skillFile = this.getSharedSkillFile();
@@ -245,6 +252,21 @@ export class VoiceBriefInstallService {
 		};
 	}
 
+	private async uninstallAntigravity(options: Required<InstallOptions>): Promise<InstallPlan> {
+		const targetFile = this.getAntigravityAgentsFile();
+		const skillFile = this.getSharedSkillFile();
+		const current = await this.readText(targetFile);
+		await this.writeText(targetFile, this.module.markerBlockService.remove(current, 'antigravity'), options.dryRun);
+		await this.removeSharedSkillIfUnused('antigravity', skillFile, options.dryRun);
+		return {
+			action: 'uninstall',
+			dryRun: options.dryRun,
+			target: 'antigravity',
+			files: [targetFile, skillFile],
+			messages: ['Antigravity voice-brief 配置已移除'],
+		};
+	}
+
 	private async installSharedSkillTarget(persona: VoicePersona, target: SharedSkillTarget, targetFile: string, targetName: string, options: Required<InstallOptions>): Promise<InstallPlan> {
 		const skillFile = this.getSharedSkillFile();
 		const current = await this.readText(targetFile);
@@ -292,6 +314,10 @@ export class VoiceBriefInstallService {
 
 	private getDshAgentsFile() {
 		return path.join(this.getConfigModule().pathService.resolveDshHome(), 'AGENTS.md');
+	}
+
+	private getAntigravityAgentsFile() {
+		return path.join(this.getConfigModule().pathService.resolveAntigravityHome(), 'AGENTS.md');
 	}
 
 	private renderPromptTemplate(persona: VoicePersona, agent: InstallTarget, verbose: boolean) {
@@ -357,6 +383,7 @@ export class VoiceBriefInstallService {
 		if (target === 'kimi-code') return this.getKimiCodeAgentsFile();
 		if (target === 'zcode') return this.getZcodeAgentsFile();
 		if (target === 'dsh') return this.getDshAgentsFile();
+		if (target === 'antigravity') return this.getAntigravityAgentsFile();
 		return this.getCopilotInstructionsFile();
 	}
 
