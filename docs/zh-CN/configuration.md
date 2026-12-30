@@ -101,4 +101,4 @@ playback:
 
 以上为默认行为。自动播放器选中 mpv 或 ffplay，且 Fish Audio S2 Pro 支持 streaming 时，Voice Brief 会边收边播单声道 44.1 kHz、16 位小端 PCM。仍需一次提交完整文本。已加载的离线模型不会被强制重载。设置为 `false` 可禁用，设置为 `true` 时流式请求失败会进入备用 Provider 或报告错误。默认 `auto` 在流式音频就绪前失败时先尝试同一服务的 WAV。已交给播放队列的流中断时不会从头重播。
 
-`bufferMs` 是开始排队前需要积累的音频时长，`startDelayMs` 是展示后启动流式播放器的等待时间。普通播放、缓存命中和自定义播放器继续走文件模式，使用 `playback.startDelayMs`。流式请求会在并发槽忙时排队。完整 WAV 写好后才提交缓存和启动对齐。Cinnamon 先显示全文，收到对齐结果后按当前进度高亮。
+`bufferMs` 是开始排队前需要积累的音频时长，`startDelayMs` 是展示后启动流式播放器的等待时间。普通播放、缓存命中和自定义播放器继续走文件模式，使用 `playback.startDelayMs`。流式请求会在并发槽忙时排队。中文简报默认启用[渐进式对齐](./alignment.md)，完整 WAV 写好后才提交缓存和执行最终对齐。Cinnamon 先显示全文，收到对齐结果后按当前进度高亮。

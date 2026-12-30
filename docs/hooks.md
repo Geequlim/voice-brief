@@ -47,7 +47,7 @@ audio.preparing
           └── playback.failed
 ```
 
-`brief.skipped` reports disabled, empty, duplicate, or throttled requests. `playback.skipped` reports an admitted briefing that cannot be played, for example when the player is disabled. Alignment is included in `playback.ready` when already available; otherwise the active briefing may receive one later `audio.alignment.ready` event.
+`brief.skipped` reports disabled, empty, duplicate, or throttled requests. `playback.skipped` reports an admitted briefing that cannot be played, for example when the player is disabled. Alignment is included in `playback.ready` when already available; otherwise the active briefing may receive multiple `audio.alignment.ready` events.
 
 ## Envelope and context
 

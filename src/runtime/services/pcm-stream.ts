@@ -68,6 +68,33 @@ export async function spoolPcm(source: PcmSource, dir: string, bufferMs: number,
 	const stream: StreamingPlayback = {
 		sampleRate, firstPacketMs, completion,
 		cancel: () => controller.abort(),
+		// One consumer pulls cumulative snapshots. Skip thresholds crossed while
+		// a previous request was in flight and never wait for it in the writer.
+		async *snapshots(thresholdsMs) {
+			let lastMs = 0;
+			for (const thresholdMs of thresholdsMs) {
+				if (thresholdMs <= lastMs) continue;
+				while (!done && bytes < sampleRate * thresholdMs / 500) await changed.promise;
+				if (done || controller.signal.aborted) return;
+				const length = bytes - bytes % 2;
+				const wav = Buffer.alloc(44 + length);
+				wavHeader(sampleRate, length).copy(wav);
+				const reader = await fs.open(audioFile, 'r');
+				try {
+					let position = 44;
+					while (position < wav.length) {
+						const { bytesRead } = await reader.read(wav, position, wav.length - position, position);
+						if (!bytesRead) throw new Error('PCM 快照不完整');
+						position += bytesRead;
+					}
+				} finally {
+					await reader.close();
+				}
+				if (done || controller.signal.aborted) return;
+				lastMs = length * 500 / sampleRate;
+				yield { wav, durationMs: lastMs };
+			}
+		},
 		async *read() {
 			const reader = await fs.open(audioFile, 'r');
 			try {

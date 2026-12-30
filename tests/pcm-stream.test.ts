@@ -51,3 +51,29 @@ test('播放中断流向读取器和完成信号同时报告错误', async () =>
 	await expect(stream.completion).rejects.toThrow('disconnected');
 	await expect(Array.fromAsync(stream.read())).rejects.toThrow('disconnected');
 });
+
+test('渐进快照只读完整采样，跳过过期窗口，EOF 后不再生成快照', async () => {
+	const next = Promise.withResolvers<void>();
+	const end = Promise.withResolvers<void>();
+	async function* chunks() {
+		yield Buffer.alloc(401, 1);
+		await next.promise;
+		yield Buffer.alloc(799, 2);
+		await end.promise;
+		yield Buffer.alloc(4, 3);
+	}
+	const { stream } = await spoolPcm({ sampleRate: 1000, chunks: chunks() }, dir, 0, new AbortController(), performance.now());
+	const snapshots = stream.snapshots([100, 150, 300, 400, 800])[Symbol.asyncIterator]();
+	const first = (await snapshots.next()).value;
+	expect(first.durationMs).toBe(200);
+	expect(first.wav.readUInt32LE(40)).toBe(400);
+	expect(first.wav.length).toBe(444);
+	next.resolve();
+	const second = (await snapshots.next()).value;
+	expect(second.durationMs).toBe(600);
+	expect(second.wav.readUInt32LE(4)).toBe(1236);
+	expect(second.wav.subarray(44, 444)).toEqual(first.wav.subarray(44));
+	end.resolve();
+	await stream.completion;
+	expect((await snapshots.next()).done).toBe(true);
+});

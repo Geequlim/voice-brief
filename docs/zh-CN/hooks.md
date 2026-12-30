@@ -47,7 +47,7 @@ audio.preparing
           └── playback.failed
 ```
 
-`brief.skipped` 表示请求因关闭、空文本、重复或节流被跳过。`playback.skipped` 表示请求已进入流程，但无法播放，例如播放器被关闭。对齐提前完成时包含在 `playback.ready` 中；否则当前播报可能在稍后收到一次 `audio.alignment.ready`。
+`brief.skipped` 表示请求因关闭、空文本、重复或节流被跳过。`playback.skipped` 表示请求已进入流程，但无法播放，例如播放器被关闭。对齐提前完成时包含在 `playback.ready` 中；否则当前播报可能在稍后收到多次 `audio.alignment.ready`。
 
 ## 事件信封与上下文
 

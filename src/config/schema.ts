@@ -91,6 +91,7 @@ export const AudioCppProviderConfigSchema = Type.Object({
 export const AudioCppPersonaConfigSchema = Type.Object(AudioCppProviderOptions, { additionalProperties: false });
 
 export const AudioCppAlignmentConfigSchema = Type.Object({
+	progressive: Type.Optional(Type.Boolean()),
 	apiKeyEnv: Type.Optional(Type.String({ minLength: 1 })),
 	baseUrl: Type.Optional(Type.String({ minLength: 1 })),
 	family: Type.Optional(Type.String({ minLength: 1 })),

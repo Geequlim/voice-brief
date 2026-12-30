@@ -871,7 +871,18 @@ class DialogueOverlay {
 	}
 
 	private $setKaraokeAlignment(alignment: KaraokeAlignment): void {
-		this.$karaokeAlignment = alignment;
+		const previous = this.$karaokeAlignment;
+		if (previous && alignment.source.endsWith(':partial') &&
+			(!previous.source.endsWith(':partial') || (alignment.cues.at(-1)?.endChar ?? 0) <= (previous.cues.at(-1)?.endChar ?? 0))) return;
+		if (previous && this.$karaokeStartUs) {
+			const elapsed = (DialogueGLib.get_monotonic_time() - this.$karaokeStartUs) / 1000;
+			const fixed = previous.cues.filter(cue => cue.startMs <= elapsed);
+			const last = fixed.at(-1);
+			if (last) {
+				const future = alignment.cues.filter(cue => cue.startChar >= last.endChar);
+				this.$karaokeAlignment = { ...alignment, cues: [...fixed, ...future] };
+			} else this.$karaokeAlignment = alignment;
+		} else this.$karaokeAlignment = alignment;
 		this.$renderKaraokeText();
 		this.$ensureKaraokeTimer();
 	}
@@ -932,7 +943,8 @@ class DialogueOverlay {
 			textOffset = cue.endChar;
 			precedingState = state === 'current' ? 'future' : state;
 		}
-		markup += this.$renderKaraokeSpan(text.slice(textOffset), precedingState);
+		const tailState = alignment.source.endsWith(':partial') ? 'future' : precedingState;
+		markup += this.$renderKaraokeSpan(text.slice(textOffset), tailState);
 		this.$textLabel.clutter_text.set_markup(markup);
 	}
 

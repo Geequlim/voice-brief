@@ -212,3 +212,76 @@ describe('VoiceBriefAlignmentService', () => {
 		expect(second.result).toEqual(first.result);
 	});
 });
+
+describe('渐进式中文对齐', () => {
+	async function fixture() {
+		const paths = await createPaths();
+		const config = createConfig();
+		const brief = '周末我和朋友坐上了开往海边的第一班列车。';
+		const eof = Promise.withResolvers<number>();
+		const snapshots = vi.fn(async function* () {
+			for (const durationMs of [1350, 2550, 4500]) yield { wav: wavBytes(), durationMs };
+		});
+		const stream = { sampleRate: 44100, firstPacketMs: 200, completion: eof.promise, snapshots, read: async function* () { yield Buffer.alloc(2); }, cancel: vi.fn() };
+		const task: PreparedSpeechTask = {
+			brief, kind: 'final', config, paths, sequence: 0,
+			eventContext: { briefId: 'stream', brief: { text: brief, kind: 'final', priority: 'normal' } },
+			audio: { provider: 'audiocpp', source: 'provider' },
+			result: { audioFile: 'unused.wav', provider: 'audiocpp', source: 'provider', stream },
+		};
+		const service = new VoiceBriefAlignmentService({} as VoiceBriefRuntimeModule);
+		const final = vi.spyOn(AudioCppAlignmentProvider.prototype, 'align').mockResolvedValue({ source: 'full', cues: [] });
+		return { task, service, eof, final, snapshots };
+	}
+
+	test('中间批次失败不妨碍下一批，保留边界，最终全量校准', async () => {
+		const { task, service, eof, final } = await fixture();
+		const align = vi.spyOn(AudioCppAlignmentProvider.prototype, 'alignWav').mockImplementation(async (_, _wav, text) => ({
+			source: 'test:partial',
+			cues: Array.from(text, (char, i) => ({ text: char, startChar: i, endChar: i + 1, startMs: i * 200, endMs: (i + 1) * 200 })),
+		})).mockRejectedValueOnce(new Error('busy'));
+		const updates: number[] = [];
+		const job = service.start(task, () => {
+			updates.push(job.result.cues.length);
+			job.delivered = true;
+		});
+		await vi.waitFor(() => expect(updates).toEqual([11, 18]));
+		expect(align.mock.calls[0][2].length).toBeLessThan(task.brief.length);
+		expect(final).not.toHaveBeenCalled();
+		eof.resolve(4600);
+		await job.completion;
+		expect(job.result.source).toBe('full');
+		expect(job.delivered).toBe(false);
+		expect(final).toHaveBeenCalledOnce();
+	});
+
+	test('EOF 取消落后的请求，晚到的结果不能覆盖最终时间轴', async () => {
+		const { task, service, eof, final } = await fixture();
+		const started = Promise.withResolvers<void>();
+		const align = vi.spyOn(AudioCppAlignmentProvider.prototype, 'alignWav').mockImplementation(async (_, _wav, _text, signal) => {
+			started.resolve();
+			await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+			throw new Error('cancelled');
+		});
+		const notify = vi.fn();
+		const job = service.start(task, notify);
+		await started.promise;
+		eof.resolve(1500);
+		await job.completion;
+		expect(align).toHaveBeenCalledOnce();
+		expect(notify).not.toHaveBeenCalled();
+		expect(final).toHaveBeenCalledOnce();
+		expect(job.result.source).toBe('full');
+	});
+
+	test('关闭渐进模式时仅在音频完成后对齐', async () => {
+		const { task, service, eof, snapshots, final } = await fixture();
+		task.config.alignment.audiocpp.progressive = false;
+		const job = service.start(task);
+		expect(final).not.toHaveBeenCalled();
+		eof.resolve(4500);
+		await job.completion;
+		expect(snapshots).not.toHaveBeenCalled();
+		expect(final).toHaveBeenCalledOnce();
+	});
+});

@@ -19,6 +19,14 @@ TTS completes
 
 Queued items keep an early alignment result until they become active. A late result is emitted only for the briefing currently preparing to play or already playing. Consumers that do not support alignment can ignore it completely.
 
+## Progressive alignment for Chinese streams
+
+With alignment enabled and `alignment.audiocpp.language: zh`, Chinese streaming briefings send cumulative WAV snapshots and estimated text prefixes during synthesis. Set `alignment.audiocpp.progressive: false` for final alignment only. Files and cache hits retain full alignment.
+
+The first snapshot covers about 1.35 seconds of generated audio. Later intervals grow. Only one snapshot per briefing runs at a time and stale windows are skipped. Snapshots retain the source sample rate. A server that rejects them can still process the final pass.
+
+Consumers can receive multiple `audio.alignment.ready` events. Sources ending in `:partial` carry a cumulative prefix. The last two candidates and cues ending within 320 ms of the cut are withheld. Cinnamon keeps cues that have already started and updates future timestamps. Synthesis completion cancels outstanding partial requests. Only full alignment results are cached.
+
 ## Configure audio.cpp alignment
 
 ```yaml
@@ -57,7 +65,7 @@ This lets a restarted audio.cpp service recover automatically. If the service ca
 
 ## Audio preparation
 
-audio.cpp alignment expects 16 kHz, mono, signed 16-bit PCM WAV input. A TTS result already matching that format is uploaded directly. Other WAV parameters and compressed formats are converted with `ffmpeg` into a temporary alignment file. The original playback audio is not replaced.
+The final pass uses 16 kHz, mono, signed 16-bit PCM WAV input. A TTS result already matching that format is uploaded directly. Other WAV parameters and compressed formats are converted with `ffmpeg` into a temporary alignment file. The original playback audio is not replaced.
 
 Install `ffmpeg` on the Voice Brief machine if the selected TTS output does not already meet the alignment requirements.
 

@@ -45,29 +45,35 @@ export class AudioCppAlignmentProvider {
 		const prepared = await this.prepareAudio(input.audioFile, input.paths.tempDir);
 		try {
 			const audio = await fs.readFile(prepared.file);
-			const form = new FormData();
-			form.append('file', new Blob([audio], { type: 'audio/wav' }), 'alignment.wav');
-			form.append('model', config.model);
-			form.append('text', input.text);
-			if (config.language) form.append('language', config.language);
-
-			const headers = this.createHeaders(config);
-			const response = await fetch(`${config.baseUrl.replace(/\/+$/, '')}/audio/alignments`, {
-				method: 'POST',
-				headers,
-				body: form,
-				signal: AbortSignal.timeout(config.timeoutMs ?? 120000),
-			});
-			if (!response.ok) throw new Error(`audio.cpp alignment 请求失败: HTTP ${response.status} ${await response.text()}`);
-			const result = this.parseResponse(await response.json());
-			return createTimedSpeechAlignment({
-				text: input.text,
-				source: `audiocpp:${config.model}`,
-				cues: result.words.map(word => ({ text: word.word, startMs: word.start * 1_000, endMs: word.end * 1_000 })),
-			});
+			return await this.alignWav(config, audio, input.text);
 		} finally {
 			if (prepared.temporary) await fs.rm(prepared.file, { force: true }).catch((): undefined => undefined);
 		}
+	}
+
+	async alignWav(config: AudioCppAlignmentConfig, audio: Buffer<ArrayBuffer>, text: string, partial?: AbortSignal) {
+		const timeout = AbortSignal.timeout(config.timeoutMs ?? 120000);
+		const signal = partial ? AbortSignal.any([partial, timeout]) : timeout;
+		const form = new FormData();
+		form.append('file', new Blob([audio], { type: 'audio/wav' }), 'alignment.wav');
+		form.append('model', config.model);
+		form.append('text', text);
+		if (config.language) form.append('language', config.language);
+
+		const headers = this.createHeaders(config);
+		const response = await fetch(`${config.baseUrl.replace(/\/+$/, '')}/audio/alignments`, {
+			method: 'POST',
+			headers,
+			body: form,
+			signal,
+		});
+		if (!response.ok) throw new Error(`audio.cpp alignment 请求失败: HTTP ${response.status} ${await response.text()}`);
+		const result = this.parseResponse(await response.json());
+		return createTimedSpeechAlignment({
+			text,
+			source: `audiocpp:${config.model}${partial ? ':partial' : ''}`,
+			cues: result.words.map(word => ({ text: word.word, startMs: word.start * 1_000, endMs: word.end * 1_000 })),
+		});
 	}
 
 	private async ensureModelReady(config: AudioCppAlignmentConfig) {

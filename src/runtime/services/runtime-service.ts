@@ -136,15 +136,16 @@ export class VoiceBriefRuntimeService {
 				volume: this.resolveVolume(result.provider, task.config, persona),
 			};
 			const align = () => {
-				prepared.alignmentTask = this.module.alignmentService.start(prepared);
+				prepared.alignmentTask = this.module.alignmentService.start(prepared, () => this.onAlignmentReady(prepared));
 				if (prepared.alignmentTask) void prepared.alignmentTask.completion.then(() => this.onAlignmentReady(prepared));
 			};
 			if (result.stream) {
 				audio.streaming = true;
 				audio.firstPacketMs = result.stream.firstPacketMs;
+				if (result.stream.snapshots) align();
 				void result.stream.completion.then(duration => {
 					audio.durationMs = duration;
-					if (!this.$stopping) align();
+					if (!this.$stopping && !result.stream.snapshots) align();
 				}, (): undefined => undefined);
 			} else {
 				align();
@@ -283,10 +284,12 @@ export class VoiceBriefRuntimeService {
 		const alignmentTask = task.alignmentTask;
 		if (!active || active.phase === 'activating' || !alignmentTask?.result || alignmentTask.delivered) return;
 		alignmentTask.delivered = true;
-		const delivery = this.emitHook(task, 'audio.alignment.ready', {
-			audio: { ...task.audio, alignment: alignmentTask.result },
-		}).catch((): undefined => undefined);
-		active.alignmentDelivery = delivery;
+		const audio = { ...task.audio, alignment: alignmentTask.result };
+		const deliver = async () => {
+			if (this.activePlaybackFor(task)) await this.emitHook(task, 'audio.alignment.ready', { audio });
+		};
+		active.alignmentDelivery = (active.alignmentDelivery ? active.alignmentDelivery.then(deliver) : deliver())
+			.catch((): undefined => undefined);
 	}
 
 	private audioWithAvailableAlignment(task: PreparedSpeechTask) {

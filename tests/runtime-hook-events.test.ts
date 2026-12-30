@@ -61,7 +61,7 @@ function createConfig(): VoiceBriefConfig {
 }
 
 function createRuntime(options?: {
-	alignmentStart?: () => RuntimeAlignmentTask | undefined;
+	alignmentStart?: (task: unknown, onPartial: () => void) => RuntimeAlignmentTask | undefined;
 	dispatch?: (event: VoiceBriefHookEventInput) => Promise<void>;
 	isDisabled?: boolean;
 	playAudioFile?: ReturnType<typeof vi.fn>;
@@ -345,6 +345,45 @@ describe('VoiceBrief Runtime Hook 事件', () => {
 		await playback;
 		expect(runtime.events.at(-2)?.event).toBe('audio.alignment.ready');
 		expect(runtime.events.at(-1)?.event).toBe('playback.completed');
+	});
+
+	test('多次渐进更新按顺序投递，播放结束后不再更新', async () => {
+		const finish = deferred<void>();
+		const first = deferred<void>();
+		const done = deferred<void>();
+		const job: RuntimeAlignmentTask = { delivered: false, completion: done.promise };
+		let update: () => void;
+		const runtime = createRuntime({
+			alignmentStart: (_task, notify) => { update = notify; return job; },
+			dispatch: async event => {
+				if (event.audio?.alignment?.source === 'first:partial') await first.promise;
+			},
+			playAudioFile: vi.fn(async (_paths, _config, _file, _volume, onStarted) => {
+				await onStarted();
+				await finish.promise;
+			}),
+		});
+		const admission = await runtime.service.admitSpeech('progressive', { kind: 'final', text: '任务完成' });
+		if (admission.status !== 'admitted') throw new Error('未通过准入');
+		const prepared = await (await runtime.service.startSpeech(admission.speech)).completion;
+		const playback = runtime.service.playSpeech(prepared);
+		await vi.waitFor(() => expect(runtime.events.at(-1)?.event).toBe('playback.started'));
+		const publish = (source: string) => {
+			job.result = { ...alignment, source };
+			job.delivered = false;
+			update();
+		};
+		const sources = () => runtime.events.filter(ev => ev.event === 'audio.alignment.ready').map(ev => ev.audio.alignment.source);
+		publish('first:partial');
+		publish('second:partial');
+		expect(sources()).toEqual(['first:partial']);
+		first.resolve();
+		await vi.waitFor(() => expect(sources()).toEqual(['first:partial', 'second:partial']));
+		finish.resolve();
+		await playback;
+		publish('late');
+		done.resolve();
+		expect(sources()).toHaveLength(2);
 	});
 
 	test('排队时完成只缓存，成为当前播放后随 playback.ready 发送', async () => {

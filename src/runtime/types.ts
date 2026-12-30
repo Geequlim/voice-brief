@@ -54,6 +54,7 @@ export interface StreamingPlayback {
 	sampleRate: number;
 	firstPacketMs: number;
 	read(): AsyncIterable<Uint8Array>;
+	snapshots?(thresholdsMs: readonly number[]): AsyncIterable<{ wav: Buffer<ArrayBuffer>; durationMs: number; }>;
 	completion: Promise<number>;
 	cancel(): void;
 }
