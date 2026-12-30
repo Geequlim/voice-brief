@@ -1,3 +1,8 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { pipeline } from 'node:stream/promises';
+import { createInterface } from 'node:readline';
+import type { StreamingPlayback } from '../types';
 import createPlayer from 'play-sound';
 import type { ChildProcess } from 'node:child_process';
 import type { VoiceBriefConfig } from '../../config/schema';
@@ -20,6 +25,14 @@ type PlaybackOptions = Record<string, boolean | string[] | NodeJS.ProcessEnv> & 
 };
 
 const createPlaybackPlayer = createPlayer as unknown as PlaybackPlayerFactory;
+
+// mpv 0.42 的 rawaudio 在管道末包不足时可能多播一段杂音。
+// 让 lavf 按实际字节数读取 s16le，明确格式以免启动时等待探测。
+export function mpvPcmArgs(rate: number) {
+	return ['--no-config', '--no-video', '--no-input-terminal', '--cache=no', '--term-playing-msg=VB_STARTED',
+		`--audio-client-name=${VOICE_BRIEF_PLAYER_APPLICATION_NAME}`, '--demuxer=lavf', '--demuxer-lavf-format=s16le',
+		`--demuxer-lavf-o=sample_rate=${rate},ch_layout=mono`, '--demuxer-lavf-probesize=32'];
+}
 
 export class VoiceBriefPlaybackStoppedError extends Error {
 	constructor() {
@@ -44,6 +57,57 @@ export class VoiceBriefPlaybackService {
 		const playback = this.module.duckingService.playWithDucking(paths, config, async () => {
 			if (this.$stopping) throw new VoiceBriefPlaybackStoppedError();
 			await this.playWithPlayer(audioFile, playerConfig.player, args, onStarted);
+		});
+		this.$activePlayback = playback;
+		try {
+			await playback;
+		} finally {
+			if (this.$activePlayback === playback) this.$activePlayback = undefined;
+		}
+	}
+
+	streamPlayer(config: VoiceBriefConfig) {
+		const player = this.resolvePlayerConfig(config);
+		if (player.disabled || !player.auto) return undefined;
+		const name = player.player.player;
+		return name === 'mpv' || name === 'ffplay' ? name : undefined;
+	}
+
+	async playAudioStream(paths: VoiceBriefPaths, config: VoiceBriefConfig, stream: StreamingPlayback, volume: number | undefined, onStarted: () => Promise<void>) {
+		const player = this.streamPlayer(config);
+		if (!player) throw new Error('没有可用的 PCM 播放器');
+		const rate = String(stream.sampleRate);
+		const args = player === 'mpv'
+			? mpvPcmArgs(stream.sampleRate)
+			: [...this.defaultArgsFor(player), '-f', 's16le', '-ar', rate, '-ch_layout', 'mono', '-probesize', '32', '-analyzeduration', '1'];
+		const playback = this.module.duckingService.playWithDucking(paths, config, async () => {
+			if (this.$stopping) throw new VoiceBriefPlaybackStoppedError();
+			const child = spawn(player, [...args, ...this.volumeArgsFor(player, volume), '-'], {
+				env: { ...process.env, 'PULSE_PROP_application.name': VOICE_BRIEF_PLAYER_APPLICATION_NAME },
+				stdio: ['pipe', 'pipe', 'ignore'],
+			});
+			let started: Promise<void> | undefined;
+			const start = () => { started ??= onStarted(); };
+			const lines = createInterface({ input: child.stdout });
+			lines.on('line', line => { if (line === 'VB_STARTED') start(); });
+			if (player === 'ffplay') child.once('spawn', start);
+			this.$stopActive = () => {
+				stream.cancel();
+				child.kill();
+			};
+			try {
+				const [[code]] = await Promise.all([once(child, 'close'), pipeline(stream.read(), child.stdin)]);
+				if (code !== 0 || !started) throw new Error(`PCM 播放异常退出: ${code}`);
+				await started;
+			} catch (error) {
+				stream.cancel();
+				child.kill();
+				if (this.$stopping) throw new VoiceBriefPlaybackStoppedError();
+				throw error;
+			} finally {
+				lines.close();
+				this.$stopActive = undefined;
+			}
 		});
 		this.$activePlayback = playback;
 		try {

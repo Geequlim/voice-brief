@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { VoiceBriefConfigModule } from '../../config';
 import { errorMessage } from '../../error';
@@ -120,32 +121,43 @@ export class VoiceBriefRuntimeService {
 
 	private async completeSpeech(task: RuntimeSpeechTask, persona: VoicePersona | undefined, resultPromise: Promise<PreparedAudioResult>): Promise<PreparedSpeechTask | undefined> {
 		let stage = 'synthesis';
+		let prepared: PreparedSpeechTask | undefined;
 		try {
-			await this.emitHook(task, 'audio.preparing');
-			const result = await resultPromise;
+			const [result] = await Promise.all([resultPromise, this.emitHook(task, 'audio.preparing')]);
 			const audio: VoiceBriefHookAudio = {
 				provider: result.provider,
 				source: result.source,
 			};
-			const prepared: PreparedSpeechTask = {
+			prepared = {
 				...task,
 				audio,
 				persona,
 				result,
 				volume: this.resolveVolume(result.provider, task.config, persona),
 			};
-			prepared.alignmentTask = this.module.alignmentService.start(prepared);
-			if (prepared.alignmentTask) {
-				void prepared.alignmentTask.completion.then(() => this.onAlignmentReady(prepared));
+			const align = () => {
+				prepared.alignmentTask = this.module.alignmentService.start(prepared);
+				if (prepared.alignmentTask) void prepared.alignmentTask.completion.then(() => this.onAlignmentReady(prepared));
+			};
+			if (result.stream) {
+				audio.streaming = true;
+				audio.firstPacketMs = result.stream.firstPacketMs;
+				void result.stream.completion.then(duration => {
+					audio.durationMs = duration;
+					if (!this.$stopping) align();
+				}, (): undefined => undefined);
+			} else {
+				align();
+				stage = 'metadata';
+				audio.durationMs = result.audioDurationMs ?? await this.module.audioMetadataService.getAudioDurationMs(result.audioFile);
 			}
-			stage = 'metadata';
-			audio.durationMs = result.audioDurationMs ?? await this.module.audioMetadataService.getAudioDurationMs(result.audioFile);
 			await this.getConfigModule().stateService.update(state => {
 				state.lastProviderError = undefined;
 			});
 			await this.emitHook(prepared, 'audio.ready', { audio });
 			return prepared;
 		} catch (error) {
+			if (prepared?.result.stream) await this.disposeStream(prepared);
 			await this.failSpeech(task, stage, error);
 			return undefined;
 		}
@@ -173,20 +185,23 @@ export class VoiceBriefRuntimeService {
 		const readyAudio = this.audioWithAvailableAlignment(task);
 		await this.emitHook(task, 'playback.ready', { audio: readyAudio });
 		const active = this.activePlaybackFor(task);
-		if (!active) return;
+		if (!active) return this.cancelPlayback(task);
 		active.phase = 'preparing';
 		this.flushAlignment(task);
-		await this.waitForPlayback(task.config.playback.startDelayMs);
+		const stream = task.result.stream;
+		await this.waitForPlayback(stream ? task.config.playback.streaming?.startDelayMs ?? 25 : task.config.playback.startDelayMs);
 		if (this.$stopping) {
 			await this.finishActivePlayback(task);
-			return;
+			return this.cancelPlayback(task);
 		}
 		try {
-			await this.module.playbackService.playAudioFile(task.paths, task.config, task.result.audioFile, task.volume, async () => {
+			const onStarted = async () => {
 				await this.emitHook(task, 'playback.started', { audio: task.audio });
 				const current = this.activePlaybackFor(task);
 				if (current) current.phase = 'playing';
-			});
+			};
+			if (stream) await this.module.playbackService.playAudioStream(task.paths, task.config, stream, task.volume, onStarted);
+			else await this.module.playbackService.playAudioFile(task.paths, task.config, task.result.audioFile, task.volume, onStarted);
 			await this.finishActivePlayback(task);
 			await this.emitHook(task, 'playback.completed', { audio: task.audio });
 			await this.getConfigModule().stateService.update(state => {
@@ -194,7 +209,7 @@ export class VoiceBriefRuntimeService {
 			});
 		} catch (error) {
 			await this.finishActivePlayback(task);
-			if (error instanceof VoiceBriefPlaybackStoppedError) return;
+			if (error instanceof VoiceBriefPlaybackStoppedError) return this.cancelPlayback(task);
 			const message = errorMessage(error, 'unknown playback error');
 			await this.emitHook(task, 'playback.failed', { audio: task.audio, error: { stage: 'playback', message } });
 			await this.getConfigModule().stateService.update(state => {
@@ -203,7 +218,23 @@ export class VoiceBriefRuntimeService {
 		}
 	}
 
+	async cancelPlayback(task: PreparedSpeechTask) {
+		await this.emitHook(task, 'playback.failed', {
+			audio: task.audio, error: { stage: 'cancelled', message: 'daemon 正在停止' },
+		});
+	}
+
+	async disposeStream(task: PreparedSpeechTask) {
+		const stream = task.result.stream;
+		if (!stream) return;
+		stream.cancel();
+		await stream.completion.catch((): undefined => undefined);
+		await task.alignmentTask?.completion;
+		await fs.rm(task.result.audioFile, { force: true });
+	}
+
 	stop() {
+		this.module.providerService.stopStreams();
 		this.$stopping = true;
 		this.$activePlayback = undefined;
 		for (const resolve of this.$playbackDelayResolvers) resolve();

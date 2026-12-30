@@ -98,3 +98,5 @@ stdin 命令每次只收到一个 NDJSON 事件。常驻界面应优先使用 Un
 - [逐字对齐](./alignment.md)
 - [Cinnamon 扩展](../../packages/cinnamon/README.zh-CN.md)
 - [基础配置](./configuration.md)
+
+流式模式下，`audio.ready` 表示已可播放。可选字段 `audio.streaming` 为真，`audio.firstPacketMs` 统计从 Provider 开始处理到收到首批 PCM 字节的耗时，包含模型检查和参考音频上传。合成结束前可能没有总时长。晚到的 `audio.alignment.ready` 沿用本次播放的原始时间轴。

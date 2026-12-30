@@ -323,7 +323,7 @@ class DialogueOverlay {
 		}
 		if (event.event === 'playback.started') {
 			this.$pendingBriefIds.delete(event.briefId);
-			if (event.briefId === this.$briefId) this.$startKaraoke();
+			if (event.briefId === this.$briefId) this.$startKaraoke(event);
 			return;
 		}
 		if (isTerminalEvent) this.$handleTerminalEvent(event.briefId);
@@ -357,7 +357,7 @@ class DialogueOverlay {
 		this.$briefId = event.briefId;
 		const hasAvatar = this.$configureLayout(event);
 		if (!this.$layout) return;
-		if (!hasAvatar) {
+		if (!hasAvatar || event.audio?.streaming) {
 			this.$showDialogueDirect(event);
 			return;
 		}
@@ -504,10 +504,10 @@ class DialogueOverlay {
 		this.$surface.scale_y = 1;
 		this.$surface.translation_x = 0;
 		this.$surface.translation_y = 0;
-		this.$surface.opacity = 0;
+		this.$surface.opacity = event.audio?.streaming ? 190 : 0;
 		this.$surface.show();
 		this.$setRect(this.$dialoguePanel, this.$layout.finalPanel);
-		this.$dialoguePanel.opacity = 0;
+		this.$dialoguePanel.opacity = event.audio?.streaming ? 190 : 0;
 		this.$dialoguePanel.translation_y = 5;
 		this.$dialoguePanel.show();
 		this.$placeActor(this.$avatar, this.$layout.avatar.final);
@@ -860,9 +860,12 @@ class DialogueOverlay {
 		}
 	}
 
-	private $startKaraoke(): void {
+	private $startKaraoke(event: VoiceBriefHookEvent): void {
 		this.$stopKaraoke();
-		this.$karaokeStartUs = DialogueGLib.get_monotonic_time();
+		// A busy compositor may deliver playback.started several frames late.
+		const lagMs = event.audio?.streaming ? Date.now() - Date.parse(event.occurredAt) : 0;
+		const elapsedMs = lagMs > 0 && lagMs < 5000 ? lagMs : 0;
+		this.$karaokeStartUs = DialogueGLib.get_monotonic_time() - elapsedMs * 1000;
 		this.$renderKaraokeText();
 		this.$ensureKaraokeTimer();
 	}

@@ -47,8 +47,13 @@ export class VoiceBriefCacheService {
 	async storeCacheFile(sourceFile: string, targetFile: string) {
 		await fs.mkdir(path.dirname(targetFile), { recursive: true });
 		const tempFile = `${targetFile}.${process.pid}.${randomUUID()}.tmp`;
-		await fs.copyFile(sourceFile, tempFile);
-		await fs.rename(tempFile, targetFile);
+		try {
+			await fs.copyFile(sourceFile, tempFile);
+			await fs.rename(tempFile, targetFile);
+		} catch (error) {
+			await fs.rm(tempFile, { force: true });
+			throw error;
+		}
 	}
 
 	async pruneIfNeeded(paths: VoiceBriefPaths, config: VoiceBriefConfig, state: VoiceBriefState) {

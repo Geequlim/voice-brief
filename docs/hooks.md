@@ -98,3 +98,5 @@ The stdin command receives one NDJSON event per invocation. Long-lived UIs shoul
 - [Word alignment](./alignment.md)
 - [Cinnamon extension](../packages/cinnamon/README.md)
 - [Configuration](./configuration.md)
+
+For streams, `audio.ready` means playback can begin. The optional `audio.streaming` flag is true and `audio.firstPacketMs` measures provider startup through the first PCM bytes, including model checks and reference upload. Duration may be absent until synthesis ends. A late `audio.alignment.ready` uses the original playback timeline.

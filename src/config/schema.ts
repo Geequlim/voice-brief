@@ -69,6 +69,7 @@ export const OpenAiProviderConfigSchema = Type.Object({
 export const OpenAiPersonaConfigSchema = Type.Object(OpenAiProviderOptions, { additionalProperties: false });
 
 const AudioCppProviderOptions = {
+	streaming: Type.Optional(Type.Union([Type.Boolean(), Type.Literal('auto')])),
 	apiKeyEnv: Type.Optional(Type.String({ minLength: 1 })),
 	baseUrl: Type.Optional(Type.String({ minLength: 1 })),
 	family: Type.Optional(Type.String({ minLength: 1 })),
@@ -148,13 +149,20 @@ const ProvidersConfigSchema = Type.Object({
 	openai: Type.Optional(OpenAiProviderConfigSchema),
 }, { additionalProperties: false });
 
+const StreamingPlaybackSchema = Type.Optional(Type.Object({
+	bufferMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 5000 })),
+	startDelayMs: Type.Optional(Type.Integer({ minimum: 0 })),
+}, { additionalProperties: false }));
+
 const PlaybackConfigSchema = Type.Object({
 	command: Type.String({ minLength: 1 }),
+	streaming: StreamingPlaybackSchema,
 	startDelayMs: Type.Number({ minimum: 0 }),
 	ducking: DuckingConfigSchema,
 }, { additionalProperties: false });
 
 const PlaybackConfigInputSchema = Type.Object({
+	streaming: StreamingPlaybackSchema,
 	command: Type.Optional(Type.String({ minLength: 1 })),
 	startDelayMs: Type.Optional(Type.Number({ minimum: 0 })),
 	ducking: Type.Optional(DuckingConfigInputSchema),

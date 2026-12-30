@@ -45,7 +45,21 @@ export interface SpeechAlignment {
 	source: string;
 }
 
+export interface PcmSource {
+	sampleRate: number;
+	chunks: AsyncIterable<Uint8Array>;
+}
+
+export interface StreamingPlayback {
+	sampleRate: number;
+	firstPacketMs: number;
+	read(): AsyncIterable<Uint8Array>;
+	completion: Promise<number>;
+	cancel(): void;
+}
+
 export interface PreparedAudioResult extends SynthesizeResult {
+	stream?: StreamingPlayback;
 	source: 'cache' | 'provider';
 }
 
@@ -64,6 +78,7 @@ export interface TtsProvider {
 	readonly id: string;
 	check(config: VoiceBriefConfig): Promise<ProviderCheckResult>;
 	getCacheDescriptor(input: SynthesizeInput): ProviderCacheDescriptor;
+	synthesizeStream?(input: SynthesizeInput, signal: AbortSignal): Promise<PcmSource | undefined>;
 	synthesize(input: SynthesizeInput): Promise<SynthesizeResult>;
 }
 

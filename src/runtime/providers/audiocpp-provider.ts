@@ -21,7 +21,7 @@ type AudioCppSpeechRequest = OpenAiSpeechRequest & {
 };
 
 type AudioCppModelsResponse = {
-	data: Array<{ id: string; task?: string; loaded?: boolean; }>;
+	data: Array<{ id: string; task?: string; loaded?: boolean; family?: string; mode?: string; }>;
 };
 
 export class AudioCppProvider extends OpenAiProvider {
@@ -102,6 +102,41 @@ export class AudioCppProvider extends OpenAiProvider {
 		return super.synthesize(input);
 	}
 
+	async synthesizeStream(input: SynthesizeInput, signal: AbortSignal) {
+		const options = this.getOptions(input.config, input.persona);
+		if (options.streaming === false || !options.model) return undefined;
+		const headers = this.createHeaders(options);
+		const probe = await fetch(this.modelsUrl(options), {
+			headers, signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+		});
+		if (!probe.ok) throw new Error('audio.cpp 无法读取模型模式');
+		const models: AudioCppModelsResponse = await probe.json();
+		const model = models.data.find(entry => entry.id === options.model);
+		const family = model?.family ?? options.family;
+		// Raw PCM has no format metadata. Only Fish Audio S2 Pro is verified.
+		if (family ? family !== 'fish_audio' : options.model !== 'fish-audio-s2-pro') {
+			if (options.streaming === true) throw new Error('audio.cpp 未知模型的 PCM 采样率');
+			return undefined;
+		}
+		if (model?.loaded && model.mode !== 'streaming') {
+			if (options.streaming === true) throw new Error('audio.cpp 当前模型未开启 streaming');
+			return undefined;
+		}
+		if (!model?.loaded) await this.ensureModelReady(options, signal);
+		const request = await this.createRequest(input.text, options, input.paths);
+		const response = await fetch(this.speechUrl(options), {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', ...headers },
+			body: JSON.stringify({ ...request, response_format: 'pcm', stream_format: 'audio' }),
+			signal: AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs ?? 30000)]),
+		});
+		if (!response.ok || !response.body || !/^application\/octet-stream(?:;|$)/i.test(response.headers.get('content-type') ?? '')) {
+			await response.body?.cancel();
+			throw new Error(`audio.cpp 未返回 PCM 流 (HTTP ${response.status})`);
+		}
+		return { sampleRate: 44100, chunks: response.body };
+	}
+
 	private async resolveModelSource(options: AudioCppProviderConfig): Promise<AudioCppModelSource | undefined> {
 		return resolveAudioCppModelSource({
 			baseUrl: options.baseUrl ?? this.$defaultBaseUrl,
@@ -114,7 +149,7 @@ export class AudioCppProvider extends OpenAiProvider {
 		});
 	}
 
-	private async ensureModelReady(options: AudioCppProviderConfig) {
+	private async ensureModelReady(options: AudioCppProviderConfig, signal?: AbortSignal) {
 		if (!options.model) return;
 		const source = await this.resolveModelSource(options);
 		if (!source) return;
@@ -129,9 +164,9 @@ export class AudioCppProvider extends OpenAiProvider {
 				family: source.family,
 				path: source.path,
 				task: source.task,
-				mode: source.mode,
+				mode: signal ? 'streaming' : models.data.find(entry => entry.id === options.model)?.mode ?? source.mode,
 			}),
-			signal: AbortSignal.timeout(this.$modelLoadTimeoutMs),
+			signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.$modelLoadTimeoutMs)]),
 		});
 		if (!response.ok) throw new Error(`audio.cpp 自动加载模型失败: ${options.model} (${response.status} ${(await response.text()).slice(0, 200)})`);
 	}

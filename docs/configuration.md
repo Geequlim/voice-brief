@@ -86,3 +86,19 @@ voice-brief speak "Configuration check complete."
 - [TTS and personas](./tts-and-personas.md)
 - [Hooks and custom consumers](./hooks.md)
 - [Linux audio ducking](./linux-ducking.md)
+
+## audio.cpp streaming playback
+
+```yaml
+providers:
+  audiocpp:
+    streaming: auto
+playback:
+  streaming:
+    bufferMs: 60
+    startDelayMs: 25
+```
+
+These defaults enable output streaming for Fish Audio S2 Pro with an auto-selected mpv or ffplay player. Submit the entire text at once. The client streams mono 44.1 kHz signed 16-bit little-endian PCM and leaves loaded offline models unchanged. Set `false` to disable streaming. With `true`, a streaming request failure invokes the fallback provider or reports an error. In `auto` mode, failure before audio is ready first retries WAV on the same service. Once queued, interrupted streams never restart from the beginning.
+
+`bufferMs` sets the audio duration buffered before queuing. Streaming playback waits `startDelayMs` after display. File playback, cache hits and custom players still use `playback.startDelayMs`. Streaming requests wait for an available synthesis slot. Caching and alignment start after the complete WAV is available. Cinnamon displays the full text immediately and joins the current playback position when timing data arrives.

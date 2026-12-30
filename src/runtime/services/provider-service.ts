@@ -1,3 +1,4 @@
+import { spoolPcm } from './pcm-stream';
 import fs from 'node:fs/promises';
 import { AudioCppProvider } from '../providers/audiocpp-provider';
 import { EdgeProvider } from '../providers/edge-provider';
@@ -13,6 +14,7 @@ import type { VoiceBriefRuntimeModule } from '../index';
 interface ProviderGate {
 	active: number;
 	limit: number;
+	waiters: Array<() => void>;
 }
 
 export class VoiceBriefProviderBusyError extends Error {
@@ -25,6 +27,17 @@ export class VoiceBriefProviderBusyError extends Error {
 export class VoiceBriefProviderService {
 	private readonly $providerIds = ['fish', 'edge', 'mock', 'openai', 'audiocpp'] as const;
 	private readonly $providerGates = new Map<string, ProviderGate>();
+
+	private readonly $streams = new Set<AbortController>();
+	private $stopping = false;
+
+	stopStreams() {
+		this.$stopping = true;
+		for (const controller of this.$streams) controller.abort();
+		for (const gate of this.$providerGates.values()) {
+			for (const wake of gate.waiters.splice(0)) wake();
+		}
+	}
 
 	constructor(readonly module: VoiceBriefRuntimeModule) {}
 
@@ -61,13 +74,14 @@ export class VoiceBriefProviderService {
 			if (!fallback || fallback === primary || task.source === 'cache') return task;
 			return {
 				...task,
-				result: task.result.catch(async () => {
+				result: task.result.catch(async error => {
+					if (this.$stopping) throw error;
 					const fallbackTask = await this.startAttempt(fallback, paths, config, persona, kind, text);
 					return fallbackTask.result;
 				}),
 			};
 		} catch (error) {
-			if (!fallback || fallback === primary) throw error;
+			if (this.$stopping || !fallback || fallback === primary) throw error;
 			return this.startAttempt(fallback, paths, config, persona, kind, text);
 		}
 	}
@@ -92,7 +106,19 @@ export class VoiceBriefProviderService {
 		}
 
 		const release = this.tryAcquireProviderSlot(provider.id, this.resolveConcurrency(config, provider.id));
-		if (!release) throw new VoiceBriefProviderBusyError(provider.id);
+		if (!release) {
+			const gate = this.$providerGates.get(provider.id);
+			if (!gate || !this.canStream(provider, input) || this.$stopping) throw new VoiceBriefProviderBusyError(provider.id);
+			// Queue outside RPC admission. The next job inherits this slot at EOF.
+			const slot = new Promise<void>(resolve => gate.waiters.push(resolve));
+			return {
+				provider: provider.id, source: 'provider',
+				result: slot.then(() => {
+					if (this.$stopping) throw new Error('daemon 正在停止');
+					return this.synthesize(provider, input, cacheFile, () => this.releaseProviderSlot(provider.id, gate));
+				}),
+			};
+		}
 		try {
 			if (cacheFile) {
 				const hit = await this.module.cacheService.readFreshCacheFile(cacheFile, config.cache.ttlMs);
@@ -116,8 +142,51 @@ export class VoiceBriefProviderService {
 		}
 	}
 
-	private async synthesize(provider: TtsProvider, input: SynthesizeInput, cacheFile: string | undefined, release: () => void): Promise<PreparedAudioResult> {
+	private canStream(provider: TtsProvider, input: SynthesizeInput) {
+		const mode = input.persona?.audiocpp?.streaming ?? input.config.providers.audiocpp?.streaming;
+		return provider.synthesizeStream && mode !== false && this.module.playbackService.streamPlayer(input.config);
+	}
+
+	private async startStream(provider: TtsProvider, input: SynthesizeInput, cacheFile?: string): Promise<PreparedAudioResult | undefined> {
+		const controller = new AbortController();
+		this.$streams.add(controller);
+		let ready = false;
 		try {
+			if (this.$stopping) throw new Error('daemon 正在停止');
+			const started = performance.now();
+			const source = await provider.synthesizeStream(input, controller.signal);
+			if (!source) return undefined;
+			const bufferMs = input.config.playback.streaming?.bufferMs ?? 60;
+			const { stream, audioFile } = await spoolPcm(source, input.paths.tempDir, bufferMs, controller, started);
+			stream.completion = stream.completion.then(async duration => {
+				if (cacheFile) await this.module.cacheService.storeCacheFile(audioFile, cacheFile).catch((): undefined => undefined);
+				return duration;
+			}).finally(() => this.$streams.delete(controller));
+			ready = true;
+			return { provider: provider.id, source: 'provider', audioFile, stream };
+		} catch (error) {
+			const mode = input.persona?.audiocpp?.streaming ?? input.config.providers.audiocpp?.streaming;
+			if (this.$stopping || mode === true) throw error;
+			return undefined;
+		} finally {
+			if (!ready) {
+				controller.abort();
+				this.$streams.delete(controller);
+			}
+		}
+	}
+
+	private async synthesize(provider: TtsProvider, input: SynthesizeInput, cacheFile: string | undefined, release: () => void): Promise<PreparedAudioResult> {
+		let deferred = false;
+		try {
+			if (this.canStream(provider, input)) {
+				const prepared = await this.startStream(provider, input, cacheFile);
+				if (prepared?.stream) {
+					deferred = true;
+					void prepared.stream.completion.then(release, release);
+					return prepared;
+				}
+			}
 			const result = await provider.synthesize(input);
 			if (!cacheFile) return { ...result, source: 'provider' };
 			await this.module.cacheService.storeCacheFile(result.audioFile, cacheFile);
@@ -129,7 +198,7 @@ export class VoiceBriefProviderService {
 				source: 'provider',
 			};
 		} finally {
-			release();
+			if (!deferred) release();
 		}
 	}
 
@@ -143,10 +212,10 @@ export class VoiceBriefProviderService {
 	}
 
 	private tryAcquireProviderSlot(providerId: string, concurrency?: number): Nullable<() => void> {
-		if (concurrency === undefined) return () => undefined;
+		if (concurrency === undefined) return (): undefined => undefined;
 		let gate = this.$providerGates.get(providerId);
 		if (!gate) {
-			gate = { active: 0, limit: concurrency };
+			gate = { active: 0, limit: concurrency, waiters: [] };
 			this.$providerGates.set(providerId, gate);
 		}
 		gate.limit = concurrency;
@@ -156,6 +225,11 @@ export class VoiceBriefProviderService {
 	}
 
 	private releaseProviderSlot(providerId: string, gate: ProviderGate) {
+		const next = gate.waiters.shift();
+		if (next) {
+			next();
+			return;
+		}
 		gate.active -= 1;
 		if (gate.active === 0) this.$providerGates.delete(providerId);
 	}

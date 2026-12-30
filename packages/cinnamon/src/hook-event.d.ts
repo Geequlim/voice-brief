@@ -51,6 +51,8 @@ interface VoiceBriefHookEvent {
 		};
 		provider: string;
 		source: AudioSource;
+		streaming?: boolean;
+		firstPacketMs?: number;
 		durationMs?: number;
 	};
 	error?: {

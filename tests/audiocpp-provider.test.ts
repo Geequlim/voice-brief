@@ -466,3 +466,25 @@ describe('AudioCppProvider', () => {
 		expect(result.message).toContain('不可达');
 	});
 });
+
+test('S2 Pro 流式请求保留音色、参考文本和 seed，离线实例保持文件模式', async () => {
+	const provider = new AudioCppProvider({} as VoiceBriefRuntimeModule);
+	const model = 'fish-audio-s2-pro';
+	const config = createConfig({ model, voiceRef: '/server/ref.wav', referenceText: '你好', seed: 123 });
+	const input = { text: '测试', config, paths: {} as VoiceBriefPaths, kind: 'final' as const };
+	const probe = (mode: string) => Response.json({ data: [{ id: model, loaded: true, family: 'fish_audio', mode }] });
+	const request = vi.fn().mockResolvedValueOnce(probe('offline')).mockResolvedValueOnce(probe('streaming'))
+		.mockResolvedValueOnce(new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'application/octet-stream' } }));
+	vi.stubGlobal('fetch', request);
+	try {
+		const signal = new AbortController().signal;
+		expect(await provider.synthesizeStream(input, signal)).toBeUndefined();
+		const source = await provider.synthesizeStream(input, signal);
+		expect(source.sampleRate).toBe(44100);
+		expect(JSON.parse(request.mock.calls[2][1].body)).toEqual({
+			model, voice_ref: '/server/ref.wav', reference_text: '你好', seed: 123, input: '测试', response_format: 'pcm', stream_format: 'audio',
+		});
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});

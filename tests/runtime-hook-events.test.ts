@@ -147,6 +147,7 @@ function createRuntime(options?: {
 			applyFinalState: vi.fn(),
 		},
 		providerService: {
+			stopStreams: vi.fn(),
 			startSynthesisWithFallback: vi.fn(async () => ({
 				provider: 'mock',
 				source: 'provider',
@@ -161,6 +162,7 @@ function createRuntime(options?: {
 		},
 		playbackService: {
 			isDisabled: () => options?.isDisabled ?? false,
+			playAudioStream: playAudioFile,
 			playAudioFile,
 		},
 	} as unknown as VoiceBriefRuntimeModule;
@@ -469,6 +471,39 @@ describe('VoiceBrief Runtime Hook 事件', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	test('流式首包允许提前播放，完整 WAV 到达后才对齐并在当前播放中高亮', async () => {
+		const eof = deferred<number>();
+		const finish = deferred<void>();
+		const align = vi.fn(() => createAlignmentTask(Promise.resolve(alignment)));
+		const runtime = createRuntime({
+			alignmentStart: align,
+			synthesize: async () => ({
+				provider: 'audiocpp', source: 'provider', audioFile: 'pending.wav',
+				stream: { sampleRate: 44100, firstPacketMs: 200, read: async function* () { yield Buffer.alloc(2); }, completion: eof.promise, cancel: vi.fn() },
+			}),
+			playAudioFile: vi.fn(async (_paths, _config, _stream, _volume, onStarted) => {
+				await onStarted();
+				await finish.promise;
+			}),
+		});
+		runtime.config.playback.streaming = { startDelayMs: 0 };
+		runtime.config.playback.startDelayMs = 60000;
+		const admission = await runtime.service.admitSpeech('stream', { kind: 'final', text: '任务完成' });
+		if (admission.status !== 'admitted') throw new Error('未通过准入');
+		const prepared = await (await runtime.service.startSpeech(admission.speech)).completion;
+		const playing = runtime.service.playSpeech(prepared);
+		await vi.waitFor(() => expect(runtime.events.at(-1)?.event).toBe('playback.started'));
+		expect(prepared.audio).toMatchObject({ streaming: true, firstPacketMs: 200 });
+		expect(prepared.audio.durationMs).toBeUndefined();
+		expect(align).not.toHaveBeenCalled();
+		eof.resolve(2200);
+		await vi.waitFor(() => expect(runtime.events.at(-1)?.event).toBe('audio.alignment.ready'));
+		expect(prepared.audio.durationMs).toBe(2200);
+		finish.resolve();
+		await playing;
+		expect(runtime.events.at(-1)?.event).toBe('playback.completed');
 	});
 
 	test('daemon 停止时取消展示提前量且不再启动播放器', async () => {

@@ -20,6 +20,7 @@ export class VoiceBriefSchedulerService {
 	private $admissionTail = Promise.resolve();
 	private $playLoop?: Promise<void>;
 	private readonly $readyTasks: ReadyTask[] = [];
+	private readonly $pendingStreams = new Set<Promise<void>>();
 	private readonly $tasks = new Map<string, SchedulerTask>();
 
 	constructor(readonly module: VoiceBriefRuntimeModule) {}
@@ -35,13 +36,18 @@ export class VoiceBriefSchedulerService {
 
 	async stop() {
 		this.$accepting = false;
-		this.$readyTasks.length = 0;
+		const queued = this.$readyTasks.splice(0);
 		this.module.runtimeService.stop();
 		await this.module.playbackService.stop();
 		await this.$admissionTail;
+		await Promise.allSettled(queued.flatMap(({ speech }) => [
+			this.module.runtimeService.cancelPlayback(speech),
+			this.module.runtimeService.disposeStream(speech),
+		]));
 		try {
 			await this.$playLoop;
 		} catch {}
+		await Promise.allSettled(this.$pendingStreams);
 		this.$tasks.clear();
 	}
 
@@ -60,7 +66,8 @@ export class VoiceBriefSchedulerService {
 			if (!this.$accepting) throw new Error('voice-brief daemon 正在停止');
 			const start = await this.module.runtimeService.startSpeech(admission.speech, task.request.options);
 			task.state = 'synthesizing';
-			void this.complete(task, start.completion);
+			const completion = this.complete(task, start.completion);
+			if (start.provider === 'audiocpp') this.track(completion);
 			return { status: start.status, requestId: task.id, provider: start.provider, warning: admission.warning };
 		} catch (error) {
 			this.$tasks.delete(task.id);
@@ -80,6 +87,7 @@ export class VoiceBriefSchedulerService {
 			return;
 		}
 		if (!prepared || !this.$accepting) {
+			if (prepared?.result.stream) await this.module.runtimeService.disposeStream(prepared);
 			this.$tasks.delete(task.id);
 			return;
 		}
@@ -88,6 +96,12 @@ export class VoiceBriefSchedulerService {
 		await this.module.runtimeService.queueSpeech(prepared);
 		if (!this.$accepting) return;
 		this.startPlayLoop();
+	}
+
+	private track(work: Promise<void>) {
+		this.$pendingStreams.add(work);
+		const forget = () => this.$pendingStreams.delete(work);
+		void work.then(forget, forget);
 	}
 
 	private startPlayLoop() {
@@ -112,6 +126,7 @@ export class VoiceBriefSchedulerService {
 				// runtime 负责记录具体错误，调度器继续驱动后续 ready 任务。
 			} finally {
 				this.$tasks.delete(ready.id);
+				if (ready.speech.result.stream) this.track(this.module.runtimeService.disposeStream(ready.speech));
 			}
 		}
 	}

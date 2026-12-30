@@ -62,6 +62,8 @@ export const VoiceBriefHookPersonaSchema = Type.Object({
 }, { additionalProperties: false });
 
 export const VoiceBriefHookAudioSchema = Type.Object({
+	streaming: Type.Optional(Type.Boolean()),
+	firstPacketMs: Type.Optional(Type.Number({ minimum: 0 })),
 	alignment: Type.Optional(SpeechAlignmentSchema),
 	provider: Type.String({ minLength: 1 }),
 	source: AudioSourceSchema,

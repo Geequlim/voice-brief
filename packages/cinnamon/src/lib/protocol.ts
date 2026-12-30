@@ -59,6 +59,10 @@ function validateAudio(value: unknown): void {
 	if (audio['durationMs'] !== undefined && (typeof audio['durationMs'] !== 'number' || audio['durationMs'] < 0)) {
 		throw new Error('audio.durationMs must be a non-negative number');
 	}
+	if (audio['streaming'] !== undefined && typeof audio['streaming'] !== 'boolean') throw new Error('audio.streaming must be a boolean');
+	if (audio['firstPacketMs'] !== undefined && (typeof audio['firstPacketMs'] !== 'number' || audio['firstPacketMs'] < 0)) {
+		throw new Error('audio.firstPacketMs must be a non-negative number');
+	}
 	validateAlignment(audio['alignment']);
 }
 

@@ -370,3 +370,63 @@ describe('VoiceBriefCacheService prune', () => {
 		expect(typeof state.lastCachePruneAt).toBe('number');
 	});
 });
+
+test('流式合成在 EOF 才释放并发槽，队列顺序消费，完整文件可命中缓存', async () => {
+	const module = createModule();
+	Object.assign(module, { playbackService: { streamPlayer: () => 'mpv' } });
+	const service = new VoiceBriefProviderService(module);
+	const paths = await createPaths();
+	const config = createConfig({ provider: 'audiocpp', providers: { audiocpp: { concurrency: 1 } } });
+	const gate = Promise.withResolvers<void>();
+	const provider = createProvider('audiocpp', {
+		getCacheDescriptor: () => ({ extension: 'wav', keyData: {} }),
+		synthesize: vi.fn(),
+	});
+	async function* chunks() {
+		yield Buffer.alloc(8820);
+		await gate.promise;
+		yield Buffer.alloc(8820);
+	}
+	provider.synthesizeStream = vi.fn(async () => ({ sampleRate: 44100, chunks: chunks() }));
+	vi.spyOn(service, 'getProvider').mockReturnValue(provider);
+	const request = (text: string) => service.startSynthesisWithFallback(paths, config, undefined, 'final', text);
+	const first = await (await request('第一条')).result;
+	const second = await request('第二条');
+	expect(provider.synthesizeStream).toHaveBeenCalledOnce();
+	gate.resolve();
+	expect(await first.stream.completion).toBe(200);
+	expect(await (await second.result).stream.completion).toBe(200);
+	const hit = await (await request('第一条')).result;
+	expect(hit.source).toBe('cache');
+	expect((await fs.stat(hit.audioFile)).size).toBe(17684);
+	expect(provider.synthesizeStream).toHaveBeenCalledTimes(2);
+	await fs.rm(paths.configDir, { recursive: true, force: true });
+});
+
+test('首包前失败可回退 WAV，开始消费后的错误不会再次合成', async () => {
+	const module = createModule();
+	Object.assign(module, { playbackService: { streamPlayer: () => 'mpv' } });
+	const service = new VoiceBriefProviderService(module);
+	const paths = await createPaths();
+	const config = createConfig({ provider: 'audiocpp' });
+	config.cache.enabled = false;
+	const provider = createProvider('audiocpp', {
+		getCacheDescriptor: () => ({ extension: 'wav', keyData: {} }),
+		synthesize: vi.fn().mockResolvedValue({ provider: 'audiocpp', audioFile: 'fallback.wav' }),
+	});
+	const gate = Promise.withResolvers<void>();
+	async function* chunks() {
+		yield Buffer.alloc(8820);
+		await gate.promise;
+		throw new Error('断流');
+	}
+	provider.synthesizeStream = vi.fn().mockRejectedValueOnce(new Error('禁用流式')).mockResolvedValueOnce({ sampleRate: 44100, chunks: chunks() });
+	vi.spyOn(service, 'getProvider').mockReturnValue(provider);
+	const request = () => service.startSynthesisWithFallback(paths, config, undefined, 'final', '测试');
+	expect((await (await request()).result).audioFile).toBe('fallback.wav');
+	const second = await (await request()).result;
+	gate.resolve();
+	await expect(second.stream.completion).rejects.toThrow('断流');
+	expect(provider.synthesize).toHaveBeenCalledOnce();
+	await fs.rm(paths.configDir, { recursive: true, force: true });
+});

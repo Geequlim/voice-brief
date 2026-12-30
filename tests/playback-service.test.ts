@@ -1,3 +1,6 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { describe, expect, test, vi } from 'vitest';
@@ -11,7 +14,7 @@ vi.mock('play-sound', () => ({
 }));
 
 import type { VoiceBriefRuntimeModule } from '../src/runtime';
-import { VoiceBriefPlaybackService, VoiceBriefPlaybackStoppedError } from '../src/runtime/services/playback-service';
+import { mpvPcmArgs, VoiceBriefPlaybackService, VoiceBriefPlaybackStoppedError } from '../src/runtime/services/playback-service';
 
 interface MockChildProcess extends EventEmitter {
 	kill: ReturnType<typeof vi.fn>;
@@ -176,5 +179,25 @@ describe('VoiceBriefPlaybackService', () => {
 		const child = new EventEmitter() as MockChildProcess;
 		child.kill = vi.fn().mockReturnValue(true);
 		return child;
+	}
+});
+
+
+test.skipIf(spawnSync('mpv', ['--version']).status !== 0)('mpv 管道末包不齐时，输出采样与输入逐字节一致', async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vb-mpv-'));
+	const file = path.join(dir, 'out.raw');
+	try {
+		// 甜妹助理短句的实际采样数。使用合成测试数据，无需音频设备或用户音色。
+		const input = Buffer.alloc(135168 * 2);
+		for (let i = 0; i < input.length; i += 2) input.writeInt16LE((i % 8192) - 4096, i);
+		const result = spawnSync('mpv', [
+			...mpvPcmArgs(44100), '--ao=pcm', '--ao-pcm-waveheader=no', `--ao-pcm-file=${file}`, '-',
+		], { input, timeout: 5000 });
+		expect(result.status, result.stderr?.toString()).toBe(0);
+		const output = await fs.readFile(file);
+		expect(output.length).toBe(input.length);
+		expect(output.equals(input)).toBe(true);
+	} finally {
+		await fs.rm(dir, { recursive: true, force: true });
 	}
 });
